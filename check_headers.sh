@@ -136,9 +136,14 @@ analyze_csp() {
     echo -e "        ${YELLOW}why weak:${NC} page can be framed by any site -> clickjacking risk (this is CSP's modern replacement for X-Frame-Options)" | tee -a "$OUTFILE"
   fi
  
+  # Return 0 when at least one weakness was found, 1 when the CSP is clean.
+  # Lets the caller count one weak CSP per header, no matter how many
+  # individual patterns the analysis flagged inside it.
   if [ "$found_weak" -eq 0 ]; then
     echo -e "${GREEN}    No weak CSP patterns detected in the checked directives.${NC}" | tee -a "$OUTFILE"
+    return 1
   fi
+  return 0
 }
  
 # ---- Input check --------------------------------------------------------
@@ -158,6 +163,21 @@ fi
 echo "Security Header Check Report - $(date)" | tee -a "$OUTFILE"
 echo "=========================================" | tee -a "$OUTFILE"
  
+# ---- Run counters -------------------------------------------------------
+TOTAL_SCANNED=0
+TOTAL_FAILED=0
+FAILED_LIST=()
+HEADERS_FOUND_TOTAL=0
+HEADERS_MISSING_TOTAL=0
+WEAK_CSP_TOTAL=0
+
+declare -A PER_HEADER_FOUND
+declare -A PER_HEADER_MISSING
+for H in "${HEADERS[@]}"; do
+  PER_HEADER_FOUND["$H"]=0
+  PER_HEADER_MISSING["$H"]=0
+done
+
 # ---- Main loop -----------------------------------------------------------
 while IFS= read -r RAW_DOMAIN || [ -n "$RAW_DOMAIN" ]; do
   DOMAIN=$(echo "$RAW_DOMAIN" | sed 's/^[ \t]*//;s/[ \t]*$//')
@@ -165,6 +185,8 @@ while IFS= read -r RAW_DOMAIN || [ -n "$RAW_DOMAIN" ]; do
   # skip blanks/comments
   [ -z "$DOMAIN" ] && continue
   [[ "$DOMAIN" == \#* ]] && continue
+
+  TOTAL_SCANNED=$((TOTAL_SCANNED+1))
  
   # add scheme if missing (default https)
   if [[ ! "$DOMAIN" =~ ^https?:// ]]; then
@@ -183,6 +205,8 @@ while IFS= read -r RAW_DOMAIN || [ -n "$RAW_DOMAIN" ]; do
     echo -e "${RED}  [!] Could not connect (curl exit code: $CURL_EXIT)${NC}" | tee -a "$OUTFILE"
     ERR=$(cat /tmp/curl_err_$$ 2>/dev/null)
     [ -n "$ERR" ] && echo "  curl error: $ERR" | tee -a "$OUTFILE"
+    TOTAL_FAILED=$((TOTAL_FAILED+1))
+    FAILED_LIST+=("$DOMAIN (curl exit $CURL_EXIT)")
     rm -f /tmp/curl_err_$$
     continue
   fi
@@ -196,12 +220,21 @@ while IFS= read -r RAW_DOMAIN || [ -n "$RAW_DOMAIN" ]; do
     VALUE=$(echo "$RESPONSE" | grep -i "^${HEADER}:" | tail -1 | sed -E "s/^[^:]+:[ \t]*//" | tr -d '\r')
  
     if [ -n "$VALUE" ]; then
+      HEADERS_FOUND_TOTAL=$((HEADERS_FOUND_TOTAL+1))
+      PER_HEADER_FOUND["$HEADER"]=$((PER_HEADER_FOUND["$HEADER"]+1))
       echo -e "${GREEN}  [FOUND] ${HEADER}${NC}: $VALUE" | tee -a "$OUTFILE"
       if [ "$HEADER" == "Content-Security-Policy" ]; then
-        analyze_csp "$VALUE"
+        # analyze_csp returns 0 only when the header is present AND weak,
+        # so a CSP with 5 problems still counts as 1. A CSP that is absent
+        # entirely never reaches here - it lands in headers missing.
+        if analyze_csp "$VALUE"; then
+          WEAK_CSP_TOTAL=$((WEAK_CSP_TOTAL+1))
+        fi
       fi
     else
       MISSING+=("$HEADER")
+      HEADERS_MISSING_TOTAL=$((HEADERS_MISSING_TOTAL+1))
+      PER_HEADER_MISSING["$HEADER"]=$((PER_HEADER_MISSING["$HEADER"]+1))
     fi
   done
  
@@ -214,5 +247,33 @@ while IFS= read -r RAW_DOMAIN || [ -n "$RAW_DOMAIN" ]; do
 done < "$DOMAIN_FILE"
  
 echo -e "\n=========================================" | tee -a "$OUTFILE"
+echo -e "${CYAN}                     SCAN SUMMARY${NC}" | tee -a "$OUTFILE"
+echo -e "=========================================" | tee -a "$OUTFILE"
+
+echo -e "  Domains scanned          : ${CYAN}${TOTAL_SCANNED}${NC}" | tee -a "$OUTFILE"
+echo -e "  Domains failed to scan   : ${RED}${TOTAL_FAILED}${NC}" | tee -a "$OUTFILE"
+
+if [ "$TOTAL_FAILED" -gt 0 ]; then
+  for F in "${FAILED_LIST[@]}"; do
+    echo -e "      - ${YELLOW}${F}${NC}" | tee -a "$OUTFILE"
+  done
+fi
+
+echo -e "" | tee -a "$OUTFILE"
+echo -e "  Security headers found   : ${GREEN}${HEADERS_FOUND_TOTAL}${NC}" | tee -a "$OUTFILE"
+echo -e "  Security headers missing : ${RED}${HEADERS_MISSING_TOTAL}${NC}" | tee -a "$OUTFILE"
+
+echo -e "" | tee -a "$OUTFILE"
+echo -e "  Per-header breakdown:" | tee -a "$OUTFILE"
+printf "    %-6s %-6s %s\n" "FOUND" "MISS" "HEADER" | tee -a "$OUTFILE"
+for H in "${HEADERS[@]}"; do
+  printf "    %-6s %-6s %s\n" \
+    "${PER_HEADER_FOUND[$H]}" "${PER_HEADER_MISSING[$H]}" "$H" | tee -a "$OUTFILE"
+done
+
+echo -e "" | tee -a "$OUTFILE"
+echo -e "  Weak CSP found           : ${YELLOW}${WEAK_CSP_TOTAL}${NC}  (one CSP counts once, no matter how many issues)" | tee -a "$OUTFILE"
+
+echo -e "=========================================" | tee -a "$OUTFILE"
 echo "Report saved to: $OUTFILE"
  

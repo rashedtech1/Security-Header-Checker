@@ -26,6 +26,52 @@ most important response headers and performs a deeper analysis on
   - Missing fallback to a weak `default-src`
 - Color-coded terminal output and a plain-text report file for sharing.
 - One domain per line; blanks and `#` comments are ignored.
+- Prints a run summary after the scan (see below).
+
+## Scan summary
+
+After every domain is checked, the report ends with a summary block:
+
+```
+=========================================
+                     SCAN SUMMARY
+=========================================
+  Domains scanned          : 4
+  Domains failed to scan   : 1
+      - http://127.0.0.1:9999 (curl exit 7)
+
+  Security headers found   : 13
+  Security headers missing : 5
+
+  Per-header breakdown:
+    FOUND  MISS   HEADER
+    2      1      Strict-Transport-Security
+    2      1      X-Frame-Options
+    3      0      X-Content-Type-Options
+    2      1      Referrer-Policy
+    2      1      Content-Security-Policy
+    2      1      Permissions-Policy
+
+  Weak CSP found           : 1  (one CSP counts once, no matter how many issues)
+=========================================
+```
+
+Counting rules:
+
+- **Domains scanned** — every non-blank, non-comment line in the input file,
+  including ones that then fail to connect.
+- **Domains failed to scan** — the failed subset, each listed with its curl
+  exit code.
+- **Headers found / missing** — individual checks across all domains. With
+  3 reachable domains and 6 headers checked, the denominator is 18.
+  The per-header table breaks the same totals down by header, so you can
+  see which header is most often absent.
+- **Weak CSP found** — counts each `Content-Security-Policy` header that
+  exists *and* fails analysis, as **one**, no matter how many weak patterns
+  the analysis flagged inside it. A CSP with 11 issues still counts as 1.
+  A domain with no CSP at all does *not* count here; it is counted once
+  under **headers missing** instead, so "absent" and "present but weak"
+  stay separate.
 
 ## Requirements
 
@@ -57,6 +103,11 @@ Sample session:
   [FOUND] X-Frame-Options: DENY
   ...
   [MISSING] Permissions-Policy
+
+=========================================
+                     SCAN SUMMARY
+=========================================
+...
 ```
 
 ## Adding domains
